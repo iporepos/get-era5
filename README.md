@@ -118,6 +118,52 @@ Exit codes: `0` ok; `1` some product-years failed (re-run to retry); `2` setting
 | `decimals` | see template | Decimals kept per product (`SWVL` covers all layers). `int16` lowers it when the value range does not fit, and logs a warning. |
 | `products` | required | `{"PPT": ["sum", "max"], ...}`, see the table above. |
 
+## Monthly statistics (`era5_monthly.py`)
+
+Local script (no Earth Engine) that reads the daily archive and writes, next to `DAILY/`:
+
+```
+<archive_root>/{VAR}/MONTHLY/COPERNICUS_ERA5_{VAR}_MONTHLY-{M}-D{D}_{EXTENT}_{YEAR}.nc
+```
+
+`MONTHLY-<M>-D<D>` = monthly statistic `M` of the daily statistic `D`, e.g.
+`TAS_MONTHLY-MEAN-DMAX` = monthly mean of the daily maximum 2 m temperature. One file per
+product-statistic-year, 12 time steps.
+
+| Product | Monthly statistics |
+|---|---|
+| `PPT` | `SUM-DSUM` (mm), `MAX-DMAX` (peak rate, mm h-1), `SUM-DT` (hours with >= 1 mm) |
+| `TAS` | `MEAN-DMEAN`, `MEAN-DMAX`, `MAX-DMAX`, `MEAN-DMIN`, `MIN-DMIN` (degC) |
+| `Q` | `SUM-DSUM` (mm), `MAX-DMAX` (mm h-1) |
+| `AET`, `PET` | `SUM-DSUM` (mm) |
+| `WDS` | `MEAN-DMEAN`, `MAX-DMAX` (m s-1) |
+| `WDA` | `MEAN-DMEAN`: circular (unit-vector) mean of the daily directions, every day weighted the same |
+| `SWVL1`..`SWVL4` | `MEAN-DMEAN` (m3 m-3) |
+
+- **Time stamp, forward:** `time` = month start 00:00 UTC; the value covers
+  [month start, next month start), stated by a CF `time_bnds` variable. Months are made of
+  UTC days (at UTC-3 a month starts at 21:00 local time the evening before).
+- **Complete months only:** every day of the month must be in the daily file; a missing
+  daily value gives a missing monthly value.
+- **Metadata:** CF two-step `cell_methods` (e.g. `time: maximum within days time: mean over
+  days`), a plain `long_name`, and a `description` spelling out the chain hourly → daily →
+  monthly, with caveats where they apply (TAS extremes from hourly samples, PET definition
+  change in November 2021, WDA not speed-weighted).
+- **Packing:** same rule as the daily files (`int16` with a per-file offset; coarser steps,
+  logged, when monthly totals do not fit).
+- A file is rebuilt when it is missing, older than its daily file, or with `overwrite`.
+
+```bash
+cp era5_monthly.example.json era5_monthly.local.json   # set archive_root, extent_alias
+python era5_monthly.py                                 # everything in the settings
+python era5_monthly.py --only TAS --dry-run            # plan for some products
+```
+
+Settings: `archive_root` (folder with `{VAR}/DAILY/` of one extent), `extent_alias`,
+`years` (list, or omitted = all years found), `overwrite`, `compression`, `decimals`,
+`products` (`{"TAS": ["MEAN-DMEAN", ...]}`). Logs go to `<archive_root>/logs/`.
+Speed: TAS `MEAN-DMEAN` for SA (81 years) took 33 s.
+
 ## Logging
 
 The console shows progress (`[k/N] year product`), download and write times, file sizes
