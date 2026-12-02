@@ -1,9 +1,15 @@
 {
     "archive_root": "C:/path/to/archive/SA",
     "extent_alias": "SA",
-    "years": [2020],
+    "years": [
+        2020
+    ],
     "overwrite": false,
     "compression": "int16",
+    "frequencies": [
+        "MONTHLY",
+        "ANNUAL"
+    ],
     "decimals": {
         "PPT": 2,
         "AET": 2,
@@ -15,13 +21,37 @@
         "TAS": 2
     },
     "products": {
-        "PPT": ["SUM-DSUM", "MAX-DMAX", "SUM-DT"],
-        "TAS": ["MEAN-DMEAN", "MEAN-DMAX", "MAX-DMAX", "MEAN-DMIN", "MIN-DMIN"],
-        "Q": ["SUM-DSUM", "MAX-DMAX"],
-        "AET": ["SUM-DSUM"],
-        "PET": ["SUM-DSUM"],
-        "WDS": ["MEAN-DMEAN", "MAX-DMAX"],
-        "WDA": ["MEAN-DMEAN"],
-        "SWVL4": ["MEAN-DMEAN"]
+        "PPT": [
+            "SUM-DSUM",
+            "MAX-DMAX",
+            "SUM-DT"
+        ],
+        "TAS": [
+            "MEAN-DMEAN",
+            "MEAN-DMAX",
+            "MAX-DMAX",
+            "MEAN-DMIN",
+            "MIN-DMIN"
+        ],
+        "Q": [
+            "SUM-DSUM",
+            "MAX-DMAX"
+        ],
+        "AET": [
+            "SUM-DSUM"
+        ],
+        "PET": [
+            "SUM-DSUM"
+        ],
+        "WDS": [
+            "MEAN-DMEAN",
+            "MAX-DMAX"
+        ],
+        "WDA": [
+            "MEAN-DMEAN"
+        ],
+        "SWVL4": [
+            "MEAN-DMEAN"
+        ]
     }
 }

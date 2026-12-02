@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Monthly ERA5 statistics from the daily archive built by era5_gee_daily.py (local, no
-Earth Engine).
+Monthly (and annual) ERA5 statistics from the daily archive built by era5_gee_daily.py
+(local, no Earth Engine).
 
     python era5_monthly.py                       # settings from era5_monthly.local.json
     python era5_monthly.py --config other.json   # another settings file
@@ -16,6 +16,12 @@ statistic, named MONTHLY-<monthly statistic>-D<daily statistic>:
 One file per product-statistic-year, next to the daily files, 12 time steps:
 
     <archive_root>/{VAR}/MONTHLY/COPERNICUS_ERA5_{VAR}_MONTHLY-{M}-D{D}_{EXTENT}_{YEAR}.nc
+
+With "frequencies": ["MONTHLY", "ANNUAL"] the same statistics are also computed over the
+days of each calendar year (from the daily values, so annual maxima and the circular mean
+of directions are exact), one file per year with one time step:
+
+    <archive_root>/{VAR}/ANNUAL/COPERNICUS_ERA5_{VAR}_ANNUAL-{M}-D{D}_{EXTENT}_{YEAR}.nc
 
 Time convention (forward, as the daily files): time = month start (00:00 UTC) and the
 value covers [month start, next month start); a CF ``time_bnds`` variable states it.
@@ -33,6 +39,7 @@ tracked by git; template: era5_monthly.example.json):
                    only when its daily source is newer)
     compression  : "int16" (default) | "rounded" | "none" (as era5_gee_daily.py)
     decimals     : decimals kept per product, merged over the defaults below
+    frequencies  : ["MONTHLY"] (default) and/or "ANNUAL"
     products     : {"TAS": ["MEAN-DMEAN", "MEAN-DMAX"], ...} (required), see MONTHLY_STATS
 
 Exit codes: 0 ok, 1 some files failed, 2 settings error, 130 interrupted.
@@ -58,7 +65,7 @@ import xarray as xr
 DEFAULT_CONFIG = Path(__file__).resolve().with_name(Path(__file__).stem + ".local.json")
 EPOCH = "1950-01-01"
 COMPRESSION_MODES = ("int16", "rounded", "none")
-KNOWN_KEYS = {"archive_root", "extent_alias", "years", "overwrite", "compression",
+KNOWN_KEYS = {"archive_root", "extent_alias", "years", "overwrite", "compression", "frequencies",
               "decimals", "products"}
 # decimals kept (precision 10**-decimals), as era5_gee_daily.py; monthly totals that do
 # not fit int16 at this precision get coarser steps automatically (logged)
@@ -97,7 +104,15 @@ CAVEATS = {
                      "same whatever its wind speed (the daily values are themselves unit-vector "
                      "means of the hourly directions, all hours weighted equally).",
     ("PPT", "T"): "Daily duration = hours of the UTC day with at least 1 mm of precipitation; "
-                  "the monthly value is their sum (hours in the month).",
+                  "the monthly or annual value is their sum (hours in the period).",
+}
+
+# aggregation period: resample rule, next-period offset, words for texts
+FREQS = {
+    "MONTHLY": {"rule": "MS", "offset": pd.offsets.MonthBegin(1), "adj": "monthly",
+                "period": "calendar month", "start": "month start", "unit": "month"},
+    "ANNUAL": {"rule": "YS", "offset": pd.offsets.YearBegin(1), "adj": "annual",
+               "period": "calendar year", "start": "year start", "unit": "year"},
 }
 
 log = logging.getLogger("era5_monthly")
@@ -116,6 +131,7 @@ class Config:
     compression: str
     decimals: dict
     products: dict
+    frequencies: list
 
 
 def load_config(path: Path) -> Config:
@@ -145,7 +161,11 @@ def load_config(path: Path) -> Config:
         if bad:
             raise ValueError(f"{p}: unknown monthly statistic(s) {bad}; allowed: "
                              f"{sorted(MONTHLY_STATS[p])}")
-    return Config(path=path, archive_root=Path(raw["archive_root"]),
+    freqs = [str(f).upper() for f in raw.get("frequencies", ["MONTHLY"])]
+    bad = [f for f in freqs if f not in FREQS]
+    if bad or not freqs:
+        raise ValueError(f"'frequencies' must be a list of {sorted(FREQS)}")
+    return Config(path=path, archive_root=Path(raw["archive_root"]), frequencies=freqs,
                   extent_alias=str(raw["extent_alias"]).upper(),
                   years=sorted(set(years)) if years else None,
                   overwrite=bool(raw.get("overwrite", False)), compression=compression,
@@ -184,19 +204,21 @@ def daily_path(cfg: Config, product: str, dstat: str, year: int) -> Path:
             / f"COPERNICUS_ERA5_{product}_DAILY-{dstat}_{cfg.extent_alias}_{year}.nc")
 
 
-def monthly_path(cfg: Config, product: str, stat: str, year: int) -> Path:
-    return (cfg.archive_root / product / "MONTHLY"
-            / f"COPERNICUS_ERA5_{product}_MONTHLY-{stat}_{cfg.extent_alias}_{year}.nc")
+def monthly_path(cfg: Config, product: str, stat: str, year: int, freq: str = "MONTHLY") -> Path:
+    return (cfg.archive_root / product / freq
+            / f"COPERNICUS_ERA5_{product}_{freq}-{stat}_{cfg.extent_alias}_{year}.nc")
 
 
-def texts(product: str, mstat: str, dstat: str, daily_long: str, daily_cell: str):
-    """(long_name, cell_methods, description) of a monthly statistic."""
+def texts(product: str, mstat: str, dstat: str, daily_long: str, daily_cell: str,
+          freq: str = "MONTHLY"):
+    """(long_name, cell_methods, description) of a monthly or annual statistic."""
+    F = FREQS[freq]
     mword, mcf = MONTHLY_WORDS[mstat]
     dword, dcf = DAILY_WORDS[dstat]
     circular = product == "WDA"
     if circular:
         mword = "circular mean"
-    long_name = f"monthly {mword} of the {daily_long}"
+    long_name = f"{F['adj']} {mword} of the {daily_long}"
     # CF 1.8 sect. 7.4: statistic within days, then over the days of the month
     cell = f"time: {dcf} within days time: {'mean' if circular else mcf} over days"
     if dstat == "T":
@@ -211,11 +233,11 @@ def texts(product: str, mstat: str, dstat: str, daily_long: str, daily_cell: str
         how_month = ("the angle of the mean of the daily unit vectors (circular mean; "
                      "plain averaging of angles would be wrong)")
     desc = (f"Two-step statistic. (1) Daily: {daily_long} [{daily_cell}], per UTC day from "
-            f"hourly ERA5 (era5_gee_daily.py). (2) Monthly: for each calendar month (UTC days), "
-            f"{how_month}. Every day of the month is required: a missing daily value gives a "
-            f"missing monthly value. Time stamp = month start (00:00 UTC), forward: the value "
-            f"covers [month start, next month start), see time_bnds. In local time west of "
-            f"Greenwich a UTC month starts the evening before (e.g. 21:00 at UTC-3).")
+            f"hourly ERA5 (era5_gee_daily.py). (2) {F['adj'].capitalize()}: for each {F['period']} "
+            f"(UTC days), {how_month}. Every day of the {F['unit']} is required: a missing daily "
+            f"value gives a missing {F['adj']} value. Time stamp = {F['start']} (00:00 UTC), "
+            f"forward: the value covers [{F['start']}, next {F['start']}), see time_bnds. In local "
+            f"time west of Greenwich a UTC {F['unit']} starts the evening before (e.g. 21:00 at UTC-3).")
     cav = CAVEATS.get((product, dstat))
     if cav:
         desc += " Note: " + cav
@@ -225,12 +247,12 @@ def texts(product: str, mstat: str, dstat: str, daily_long: str, daily_cell: str
 # --------------------------------------------------------------------------- #
 # Compute and write
 # --------------------------------------------------------------------------- #
-def monthly_values(da: xr.DataArray, mstat: str, circular: bool) -> xr.DataArray:
-    res = da.resample(time="MS")
+def monthly_values(da: xr.DataArray, mstat: str, circular: bool, rule: str = "MS") -> xr.DataArray:
+    res = da.resample(time=rule)
     if circular:
         rad = np.deg2rad(da)
-        s = np.sin(rad).resample(time="MS").mean(skipna=False)
-        c = np.cos(rad).resample(time="MS").mean(skipna=False)
+        s = np.sin(rad).resample(time=rule).mean(skipna=False)
+        c = np.cos(rad).resample(time=rule).mean(skipna=False)
         out = (np.rad2deg(np.arctan2(s, c)) + 360.0) % 360.0
         return out.where(np.hypot(s, c) > 1e-6)      # opposite directions cancel: undefined
     return {"MEAN": res.mean, "MAX": res.max, "MIN": res.min, "SUM": res.sum}[mstat](skipna=False)
@@ -272,7 +294,9 @@ def pick_encoding(cfg: Config, da: xr.DataArray, product: str, nt: int, ny: int,
     return base, "float32", 0.0
 
 
-def build(cfg: Config, product: str, stat: str, year: int, src: Path, dst: Path) -> str:
+def build(cfg: Config, product: str, stat: str, year: int, src: Path, dst: Path,
+          freq: str = "MONTHLY") -> str:
+    F = FREQS[freq]
     mstat, dstat = split_stat(stat)
     with xr.open_dataset(src) as ds:
         dname = list(ds.data_vars)[0]
@@ -287,12 +311,12 @@ def build(cfg: Config, product: str, stat: str, year: int, src: Path, dst: Path)
         if counts.get(mon, 0) != need:
             raise RuntimeError(f"{src.name}: month {mon} has {counts.get(mon, 0)} of {need} days")
 
-    out_da = monthly_values(da, mstat, product == "WDA").astype("float32")
+    out_da = monthly_values(da, mstat, product == "WDA", F["rule"]).astype("float32")
     vname = f"{product.lower()}_{mstat.lower()}_d{dstat.lower()}"
     out_da.name = vname
     daily_long = dattrs.get("long_name", f"daily {dstat.lower()}")
     daily_cell = dattrs.get("cell_methods", "")
-    long_name, cell, desc = texts(product, mstat, dstat, daily_long, daily_cell)
+    long_name, cell, desc = texts(product, mstat, dstat, daily_long, daily_cell, freq)
     units = dattrs.get("units", "")
     if product == "PPT" and dstat == "T":
         units = "h"
@@ -300,21 +324,21 @@ def build(cfg: Config, product: str, stat: str, year: int, src: Path, dst: Path)
                     "description": desc}
     out = xr.Dataset({vname: out_da})
     starts = pd.DatetimeIndex(out.time.values)
-    ends = starts + pd.offsets.MonthBegin(1)
+    ends = starts + F["offset"]
     out["time_bnds"] = (("time", "nv"), np.stack([starts.values, ends.values], axis=1))
-    out["time"].attrs = {"long_name": "time (UTC month start)", "bounds": "time_bnds"}
+    out["time"].attrs = {"long_name": f"time (UTC {F['start']})", "bounds": "time_bnds"}
     out["latitude"].attrs = {"standard_name": "latitude", "units": "degrees_north"}
     out["longitude"].attrs = {"standard_name": "longitude", "units": "degrees_east"}
     out.attrs = {
-        "title": f"ERA5 {long_name}, monthly, {cfg.extent_alias}",
+        "title": f"ERA5 {long_name}, {F['adj']}, {cfg.extent_alias}",
         "source": f"{src.name} ({gattrs.get('source', 'ERA5 daily archive')})",
-        "statistic": f"MONTHLY-{stat}: monthly {MONTHLY_WORDS[mstat][0]} (M) of the daily "
+        "statistic": f"{freq}-{stat}: {F['adj']} {MONTHLY_WORDS[mstat][0]} (M) of the daily "
                      f"{DAILY_WORDS[dstat][0]} (D{dstat})",
-        "time_convention": "forward: time = month start 00:00 UTC; value covers "
-                           "[month start, next month start) (time_bnds)",
+        "time_convention": f"forward: time = {F['start']} 00:00 UTC; value covers "
+                           f"[{F['start']}, next {F['start']}) (time_bnds)",
         "day_definition": gattrs.get("day_definition", "UTC day"),
         "grid": gattrs.get("grid", ""),
-        "product": product, "year": year, "n_months": 12,
+        "product": product, "year": year, "n_steps": 12 if freq == "MONTHLY" else 1,
         "days_per_month": " ".join(str(calendar.monthrange(year, m)[1]) for m in range(1, 13)),
         "created_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "history": f"era5_monthly.py from {src.name}",
@@ -366,14 +390,15 @@ def plan(cfg: Config, only: set | None):
             years = [y for y in (cfg.years or found) if y in found]
             for y in sorted(set(cfg.years or []) - set(found)):
                 log.warning("%s %s %d: no daily file, skipped", product, stat, y)
-            for y in years:
-                jobs.append((product, stat, y, daily_path(cfg, product, dstat, y),
-                             monthly_path(cfg, product, stat, y)))
+            for freq in cfg.frequencies:
+                for y in years:
+                    jobs.append((product, stat, y, daily_path(cfg, product, dstat, y),
+                                 monthly_path(cfg, product, stat, y, freq), freq))
     return jobs
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Monthly ERA5 statistics from the daily archive.")
+    ap = argparse.ArgumentParser(description="Monthly and annual ERA5 statistics from the daily archive.")
     ap.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="settings JSON")
     ap.add_argument("--only", help="comma-separated products, e.g. TAS,PPT")
     ap.add_argument("--dry-run", action="store_true", help="plan only")
@@ -392,16 +417,16 @@ def main() -> int:
             or j[4].stat().st_mtime < j[3].stat().st_mtime]
     log.info("%d file(s) planned, %d up to date, %d to build", len(jobs), len(jobs) - len(todo), len(todo))
     if args.dry_run:
-        for product, stat, y, src, dst in todo[:20]:
+        for product, stat, y, src, dst, freq in todo[:20]:
             log.info("  %s -> %s", src.name, dst.name)
         return 0
     failed = 0
     t0 = time.perf_counter()
     try:
-        for k, (product, stat, y, src, dst) in enumerate(todo, 1):
+        for k, (product, stat, y, src, dst, freq) in enumerate(todo, 1):
             t = time.perf_counter()
             try:
-                packed = build(cfg, product, stat, y, src, dst)
+                packed = build(cfg, product, stat, y, src, dst, freq)
                 log.info("[%d/%d] %s (%.1f s, %s)", k, len(todo), dst.name, time.perf_counter() - t, packed)
             except Exception:
                 failed += 1

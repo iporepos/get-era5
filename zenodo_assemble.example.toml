@@ -1,0 +1,124 @@
+# =====================================================================
+# zenodo_assemble.example.toml — template for zenodo_assemble.py
+# Copy to zenodo_assemble.local.<extent>.toml (git-ignored) and edit the copy.
+#
+#   python zenodo_assemble.py --config zenodo_assemble.local.sa.toml           # plan
+#   python zenodo_assemble.py --config zenodo_assemble.local.sa.toml --apply   # build
+# =====================================================================
+
+# Archive of one extent (holds {VAR}/MONTHLY/, {VAR}/ANNUAL/, ...)
+archive_root = "/path/to/archive/SA"
+extent_alias = "SA"
+
+# Output folder for the record's files (zips, checksums, manifest, description)
+output_dir = "/path/to/zenodo/ERA5-SA"
+
+# Largest package (MB) and most files per record (Zenodo's usual limit is 100)
+max_zip_mb = 60
+max_files = 100
+
+# Scales whose whole set per variable (values, normals, anomalies) goes into one zip when it
+# fits under max_zip_mb (e.g. SA_AET_ANNUAL_ALL.zip); keeps the record under max_files
+merge_scales = ["ANNUAL"]
+
+# Reference period of the normals, anomalies and SPI/SRI (text only)
+reference_period = "1991-2020"
+
+# Archive folders to publish ("*" = any text)
+folders = ["ANNUAL", "ANNUAL_NORMALS", "ANNUAL_ANOMALY-*",
+           "MONTHLY", "MONTHLY_NORMALS", "MONTHLY_ANOMALY-*",
+           "MONTHLY_SPI-*", "MONTHLY_SRI-*"]
+
+# Variables, in the order of the package list: name and units for the description
+[variables.PPT]
+name = "Total precipitation"
+units = "mm; peak rate mm h-1; duration h"
+
+[variables.TAS]
+name = "2 m air temperature"
+units = "degC"
+
+[variables.Q]
+name = "Total runoff"
+units = "mm; largest hourly amount mm h-1"
+
+[variables.AET]
+name = "Actual evapotranspiration (ERA5 total evaporation)"
+units = "mm"
+
+[variables.PET]
+name = "Potential evaporation"
+units = "mm"
+
+[variables.WDS]
+name = "10 m wind speed"
+units = "m s-1"
+
+[variables.WDA]
+name = "10 m wind direction (from which it blows, clockwise from north)"
+units = "degree"
+
+[variables.SWVL4]
+name = "Volumetric soil water, layer 4 (100-289 cm)"
+units = "m3 m-3"
+
+# Source code bundled as one zip (paths relative to this file)
+[code]
+package = "source_code.zip"
+files = ["era5_gee_daily.py", "era5_monthly.py", "era5_anomaly.py", "era5_spi.py",
+         "zenodo_assemble.py", "era5_gee_daily.example.json", "era5_monthly.example.json",
+         "era5_anomaly.example.json", "era5_spi.example.json", "zenodo_assemble.example.toml",
+         "README.md"]
+
+# Description texts (HTML is generated; {region}, {first}, {last}, {n_years}, {reference}
+# are filled in where shown)
+[record]
+region = "South America"
+intro = "This dataset holds {n_years} years ({first}-{last}) of monthly and annual gridded statistics over {region} derived from the ERA5 reanalysis: aggregated values, normals and anomalies related to the reference period {reference}, and standardized precipitation and runoff indices (SPI, SRI)."
+methods = [
+  "Hourly ERA5 fields (ECMWF/ERA5/HOURLY, 0.25 degree) were aggregated to UTC days on Google Earth Engine (daily mean, minimum, maximum or total; wind speed and direction computed hourly from the u and v components). The daily values were then reduced locally to calendar months and years, and the normals, anomalies and standardized indices were computed with Python (xarray, NumPy, SciPy).",
+  "Each monthly or annual statistic is a two-step statistic, named <period>-<M>-D<D>: the statistic M over the days of the month or year of the daily statistic D. For example, TAS MONTHLY-MEAN-DMAX is the monthly mean of the daily maximum 2 m temperature. A month or year is computed only when all its days are present.",
+]
+definitions = [
+  "normal epoch: the reference period {reference}, against which samples are compared.",
+  "normal month: (e.g., the normal January) the mean of all values of that calendar month in the normal epoch; its standard deviation is the sample standard deviation (n-1).",
+  "annual normal: the mean of all annual values in the normal epoch.",
+  "absolute anomaly: (A) the difference from the normal mean, in the units of the variable.",
+  "relative anomaly: (R) the percent difference from the normal mean; only for variables with a true zero (not temperature), and missing where the normal is close to zero.",
+  "z-score anomaly: (Z) the difference from the normal mean in units of the normal standard deviation; not used for precipitation and runoff totals (skewed, bounded at zero).",
+  "SPI / SRI: standardized precipitation / runoff index (McKee et al. 1993; WMO 2012) of totals over 1, 3, 6 or 12 months: probability of zero plus a gamma distribution fitted per cell and calendar month over the normal epoch, transformed to the standard normal (capped at +-3.09). The fitted parameters are included.",
+  "map algebra: all calculations are pixel-wise. For an area (e.g., a basin), average the values over the area first and compute the anomaly or index of that series: the area mean of A maps equals it, but the area mean of R, Z, SPI or SRI maps does not.",
+]
+specifications = [
+  "Coordinate Reference System: WGS 84 (EPSG:4326), native ERA5 grid, 0.25 degree, cell centres",
+  "Format: NetCDF4, CF-1.8 metadata (long names, units, cell methods, full method description in each file)",
+  "Days: UTC days (in local time west of Greenwich a UTC day starts the evening before)",
+  "Time stamps: forward; time = start of the month or year and time_bnds give the period covered. SPI/SRI are stamped with the month the window ends in, time_bnds give the whole window",
+  "Packing: values stored as 16-bit integers with scale_factor and add_offset in each file; CF readers (xarray, QGIS, GDAL, CDO) apply them automatically",
+]
+naming = [
+  "COPERNICUS_ERA5_{variable}_{statistic}_{extent}_{year}.nc (normals and SPI/SRI parameters: {first}U{last} instead of {year})",
+  "Statistics: MONTHLY-<M>-D<D> and ANNUAL-<M>-D<D>; normals add -NORMAL-MEAN / -NORMAL-STD; anomalies add -ANOMALY-A / -R / -Z; indices add -SPI-NNM / -SRI-NNM (window in months).",
+]
+
+sources = [
+  "Hersbach, H., Bell, B., Berrisford, P., et al. (2020). The ERA5 global reanalysis. Quarterly Journal of the Royal Meteorological Society, 146(730), 1999-2049. https://doi.org/10.1002/qj.3803",
+  "Hersbach, H., et al. (2023). ERA5 hourly data on single levels from 1940 to present. Copernicus Climate Change Service (C3S) Climate Data Store (CDS). https://doi.org/10.24381/cds.adbb2d47",
+  "McKee, T. B., Doesken, N. J., & Kleist, J. (1993). The relationship of drought frequency and duration to time scales. Proceedings of the 8th Conference on Applied Climatology, 179-184. American Meteorological Society.",
+  "World Meteorological Organization (2012). Standardized Precipitation Index User Guide (WMO-No. 1090). Geneva.",
+]
+attribution = "Contains modified Copernicus Climate Change Service information. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains."
+
+[record.notes]
+"Caveats" = [
+  "TAS daily maxima and minima are the extremes of the 24 hourly samples, so they slightly underestimate the true daily extremes.",
+  "ERA5 changed the definition of potential evaporation in November 2021; PET series may show a break there.",
+  "Deep soil water (SWVL4) varies little in the normal epoch; its z-scores before about 1979 reach very large values and should not be used (use the absolute anomaly).",
+  "Runoff (Q) before 1979, from the ERA5 back-extension, has a few cells per year with spurious, persistent runoff far above precipitation (South America 1-32 cells per year; Western Europe 5-34, and 314 in 1978). Their anomalies and SRI before 1979 are not reliable; the 1991-2020 normals are not affected.",
+  "Runoff relative anomalies are missing where the normal is below 5 mm per month and can be very large in dry cells; prefer the absolute anomaly or SRI.",
+  "WDA is the circular mean of the daily directions, every day weighted equally (not speed-weighted); it has no normals or anomalies.",
+]
+
+[record.versions]
+"1.0.0" = "First release: monthly and annual values, normals, anomalies and SPI/SRI for all variables."
+

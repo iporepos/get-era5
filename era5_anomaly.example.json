@@ -1,9 +1,16 @@
 {
     "archive_root": "C:/path/to/archive/SA",
     "extent_alias": "SA",
-    "reference": [1991, 2020],
+    "reference": [
+        1991,
+        2020
+    ],
     "overwrite": false,
     "compression": "int16",
+    "frequencies": [
+        "MONTHLY",
+        "ANNUAL"
+    ],
     "min_normal": {
         "AET": 5.0,
         "PET": 5.0,
@@ -11,13 +18,67 @@
         "Q": 5.0
     },
     "products": {
-        "PPT": {"SUM-DSUM": ["A", "R"], "MAX-DMAX": [], "SUM-DT": ["A", "R"]},
-        "TAS": {"MEAN-DMEAN": ["A", "Z"], "MEAN-DMAX": ["A", "Z"], "MEAN-DMIN": ["A", "Z"],
-                "MAX-DMAX": [], "MIN-DMIN": []},
-        "Q": {"SUM-DSUM": ["A", "R"], "MAX-DMAX": []},
-        "AET": {"SUM-DSUM": ["A", "R", "Z"]},
-        "PET": {"SUM-DSUM": ["A", "R", "Z"]},
-        "WDS": {"MEAN-DMEAN": ["A", "R", "Z"], "MAX-DMAX": []},
-        "SWVL4": {"MEAN-DMEAN": ["A", "Z"]}
+        "PPT": {
+            "SUM-DSUM": [
+                "A",
+                "R"
+            ],
+            "MAX-DMAX": [],
+            "SUM-DT": [
+                "A",
+                "R"
+            ]
+        },
+        "TAS": {
+            "MEAN-DMEAN": [
+                "A",
+                "Z"
+            ],
+            "MEAN-DMAX": [
+                "A",
+                "Z"
+            ],
+            "MEAN-DMIN": [
+                "A",
+                "Z"
+            ],
+            "MAX-DMAX": [],
+            "MIN-DMIN": []
+        },
+        "Q": {
+            "SUM-DSUM": [
+                "A",
+                "R"
+            ],
+            "MAX-DMAX": []
+        },
+        "AET": {
+            "SUM-DSUM": [
+                "A",
+                "R",
+                "Z"
+            ]
+        },
+        "PET": {
+            "SUM-DSUM": [
+                "A",
+                "R",
+                "Z"
+            ]
+        },
+        "WDS": {
+            "MEAN-DMEAN": [
+                "A",
+                "R",
+                "Z"
+            ],
+            "MAX-DMAX": []
+        },
+        "SWVL4": {
+            "MEAN-DMEAN": [
+                "A",
+                "Z"
+            ]
+        }
     }
 }

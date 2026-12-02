@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """
-Monthly normals and anomalies of the ERA5 monthly statistics built by era5_monthly.py
-(local, no Earth Engine).
+Normals and anomalies of the ERA5 monthly (and annual) statistics built by
+era5_monthly.py (local, no Earth Engine). With "frequencies": ["MONTHLY", "ANNUAL"] the
+annual files get the same treatment: one normal map (mean, std over the reference years)
+in {VAR}/ANNUAL_NORMALS/ and anomalies in {VAR}/ANNUAL_ANOMALY-{A|R|Z}/, named
+ANNUAL-{STAT}-... instead of MONTHLY-{STAT}-...
 
     python era5_anomaly.py                       # settings from era5_anomaly.local.json
     python era5_anomaly.py --config other.json   # another settings file
@@ -31,7 +34,8 @@ first and compute the anomaly of that series: the AOI mean of an A map equals it
 the AOI mean of R or Z maps does not (R: cells weighted equally instead of by their
 normal; Z: each cell scaled by its own spread, larger than the spread of the area mean).
 
-Not yet: SPI/SRI (rain, runoff) and circular normals of wind direction (WDA).
+Not here: SPI/SRI (rain, runoff) are built by era5_spi.py; circular normals of wind
+direction (WDA) are not implemented yet.
 
 Settings (era5_anomaly.local.json, not tracked; template era5_anomaly.example.json):
 
@@ -42,8 +46,10 @@ Settings (era5_anomaly.local.json, not tracked; template era5_anomaly.example.js
                    input is newer)
     compression  : "int16" (default) | "rounded" | "none"
     decimals     : decimals kept per product (A and normals), merged over the defaults
-    min_normal   : per product, smallest |normal mean| for R (default 0: any non-zero)
+    min_normal   : per product, smallest |normal mean| for R, per month (default 0: any
+                   non-zero); annual R uses 12 times this value
     min_std      : per product, smallest normal std for Z (default: 10**-decimals)
+    frequencies  : ["MONTHLY"] (default) and/or "ANNUAL"
     products     : {"AET": {"SUM-DSUM": ["A", "R", "Z"]}, ...} (required); an empty list
                    builds the normals only
 
@@ -70,7 +76,7 @@ import xarray as xr
 DEFAULT_CONFIG = Path(__file__).resolve().with_name(Path(__file__).stem + ".local.json")
 EPOCH = "1950-01-01"
 COMPRESSION_MODES = ("int16", "rounded", "none")
-KNOWN_KEYS = {"archive_root", "extent_alias", "reference", "overwrite", "compression",
+KNOWN_KEYS = {"archive_root", "extent_alias", "reference", "overwrite", "compression", "frequencies",
               "decimals", "min_normal", "min_std", "products"}
 DEFAULT_DECIMALS = {"PPT": 2, "AET": 2, "PET": 2, "Q": 2, "WDS": 2, "WDA": 2, "SWVL": 4, "TAS": 2}
 KIND_DECIMALS = {"R": 1, "Z": 2}           # A and normals use the product's decimals
@@ -78,6 +84,10 @@ KINDS = ("A", "R", "Z")
 # R needs a true zero: not for temperatures (degC)
 NO_R = {"TAS"}
 NOT_YET = {"WDA": "circular normals of wind direction are not implemented yet"}
+
+# period words: (adjective, period, time-start word, steps per year)
+FREQ_WORDS = {"MONTHLY": ("monthly", "calendar month", "month start", 12),
+              "ANNUAL": ("annual", "calendar year", "year start", 1)}
 
 log = logging.getLogger("era5_anomaly")
 
@@ -97,6 +107,7 @@ class Config:
     min_normal: dict
     min_std: dict
     products: dict
+    frequencies: list
 
 
 def load_config(path: Path) -> Config:
@@ -135,7 +146,10 @@ def load_config(path: Path) -> Config:
             if "R" in kinds and p in NO_R:
                 raise ValueError(f"{p} {stat}: R (relative) needs a true zero; not for {p}")
             products[p][str(stat).upper()] = kinds
-    return Config(path=path, archive_root=Path(raw["archive_root"]),
+    freqs = [str(f).upper() for f in raw.get("frequencies", ["MONTHLY"])]
+    if not freqs or any(f not in FREQ_WORDS for f in freqs):
+        raise ValueError(f"'frequencies' must be a list of {sorted(FREQ_WORDS)}")
+    return Config(path=path, archive_root=Path(raw["archive_root"]), frequencies=freqs,
                   extent_alias=str(raw["extent_alias"]).upper(), reference=tuple(ref),
                   overwrite=bool(raw.get("overwrite", False)), compression=compression,
                   decimals={**DEFAULT_DECIMALS, **raw.get("decimals", {})},
@@ -165,25 +179,25 @@ def setup_logging(log_dir: Path) -> Path:
 # --------------------------------------------------------------------------- #
 # Paths
 # --------------------------------------------------------------------------- #
-def monthly_path(cfg, product, stat, year):
-    return (cfg.archive_root / product / "MONTHLY"
-            / f"COPERNICUS_ERA5_{product}_MONTHLY-{stat}_{cfg.extent_alias}_{year}.nc")
+def monthly_path(cfg, product, stat, year, freq="MONTHLY"):
+    return (cfg.archive_root / product / freq
+            / f"COPERNICUS_ERA5_{product}_{freq}-{stat}_{cfg.extent_alias}_{year}.nc")
 
 
-def normal_path(cfg, product, stat, what):
+def normal_path(cfg, product, stat, what, freq="MONTHLY"):
     y0, y1 = cfg.reference
-    return (cfg.archive_root / product / "MONTHLY_NORMALS"
-            / f"COPERNICUS_ERA5_{product}_MONTHLY-{stat}-NORMAL-{what}_{cfg.extent_alias}_{y0}U{y1}.nc")
+    return (cfg.archive_root / product / f"{freq}_NORMALS"
+            / f"COPERNICUS_ERA5_{product}_{freq}-{stat}-NORMAL-{what}_{cfg.extent_alias}_{y0}U{y1}.nc")
 
 
-def anomaly_path(cfg, product, stat, kind, year):
-    return (cfg.archive_root / product / f"MONTHLY_ANOMALY-{kind}"
-            / f"COPERNICUS_ERA5_{product}_MONTHLY-{stat}-ANOMALY-{kind}_{cfg.extent_alias}_{year}.nc")
+def anomaly_path(cfg, product, stat, kind, year, freq="MONTHLY"):
+    return (cfg.archive_root / product / f"{freq}_ANOMALY-{kind}"
+            / f"COPERNICUS_ERA5_{product}_{freq}-{stat}-ANOMALY-{kind}_{cfg.extent_alias}_{year}.nc")
 
 
-def monthly_years(cfg, product, stat):
-    folder = cfg.archive_root / product / "MONTHLY"
-    pat = re.compile(rf"COPERNICUS_ERA5_{product}_MONTHLY-{re.escape(stat)}_{cfg.extent_alias}_(\d{{4}})\.nc$")
+def monthly_years(cfg, product, stat, freq="MONTHLY"):
+    folder = cfg.archive_root / product / freq
+    pat = re.compile(rf"COPERNICUS_ERA5_{product}_{freq}-{re.escape(stat)}_{cfg.extent_alias}_(\d{{4}})\.nc$")
     return sorted(int(m.group(1)) for p in folder.glob("*.nc") if (m := pat.match(p.name)))
 
 
@@ -267,7 +281,8 @@ def common_attrs(out: xr.Dataset, src_attrs: dict):
 # --------------------------------------------------------------------------- #
 # Normals
 # --------------------------------------------------------------------------- #
-def build_normals(cfg, product, stat, ref_files):
+def build_normals(cfg, product, stat, ref_files, freq="MONTHLY"):
+    adj, period, _, steps = FREQ_WORDS[freq]
     y0, y1 = cfg.reference
     arrs, vattrs, gattrs = [], {}, {}
     for f in ref_files:
@@ -278,14 +293,16 @@ def build_normals(cfg, product, stat, ref_files):
             vattrs, gattrs = dict(ds[vname].attrs), dict(ds.attrs)
     da = xr.concat(arrs, "time")
     n = da.time.size
-    if n != 12 * (y1 - y0 + 1):
-        raise RuntimeError(f"{product} {stat}: {n} months in the reference period, "
-                           f"expected {12 * (y1 - y0 + 1)}")
-    g = da.groupby("time.month")
+    if n != steps * (y1 - y0 + 1):
+        raise RuntimeError(f"{product} {stat}: {n} values in the reference period, "
+                           f"expected {steps * (y1 - y0 + 1)}")
+    g = da.groupby("time.month")          # annual files are all stamped January: one group
     mean, std = g.mean(skipna=False), g.std(ddof=1, skipna=False)
-    starts = pd.DatetimeIndex([f"{y0}-{m:02d}-01" for m in range(1, 13)])
-    # CF climatology bounds of calendar month m: [y0-m-01, end of month m in y1)
-    ends = pd.DatetimeIndex([f"{y1}-{m:02d}-01" for m in range(1, 13)]) + pd.offsets.MonthBegin(1)
+    months = [int(m) for m in mean.month.values]
+    starts = pd.DatetimeIndex([f"{y0}-{m:02d}-01" for m in months])
+    # CF climatology bounds: [first period start in y0, end of the same period in y1)
+    off = pd.offsets.MonthBegin(1) if freq == "MONTHLY" else pd.offsets.YearBegin(1)
+    ends = pd.DatetimeIndex([f"{y1}-{m:02d}-01" for m in months]) + off
     bnds = np.stack([starts.values, ends.values], axis=1)
     base_long = vattrs.get("long_name", f"{product} {stat}")
     base_cell = vattrs.get("cell_methods", "")
@@ -301,26 +318,27 @@ def build_normals(cfg, product, stat, ref_files):
             "units": units,
             "cell_methods": f"{base_cell} time: {cf} over years".strip(),
             "description": (
-                f"Calendar-month {word} of the monthly values over the reference period "
-                f"{y0}-{y1} ({y1 - y0 + 1} values per cell and month"
-                f"{', sample standard deviation (n-1)' if what == 'STD' else ''}). Time step k "
-                f"= calendar month k; climatology_bnds gives the period it summarizes "
-                f"(first month start to the end of that month in {y1}). Monthly values: "
+                f"{word.capitalize()} of the {adj} values ({period}) over the reference period "
+                f"{y0}-{y1} ({y1 - y0 + 1} values per cell"
+                f"{' and month' if freq == 'MONTHLY' else ''}"
+                f"{', sample standard deviation (n-1)' if what == 'STD' else ''}). "
+                + ("Time step k = calendar month k; " if freq == "MONTHLY" else "")
+                + f"climatology_bnds gives the period it summarizes. {adj.capitalize()} values: "
                 f"{vattrs.get('description', '')}"),
         }
         out = xr.Dataset({vname: out_da})
         out["climatology_bnds"] = (("time", "nv"), bnds)
-        out["time"].attrs = {"long_name": "time (calendar month of the climatology; year = "
+        out["time"].attrs = {"long_name": f"time ({period} of the climatology; year = "
                                           "first reference year)", "climatology": "climatology_bnds"}
         out.attrs = {
             "title": f"ERA5 {out_da.attrs['long_name']}, {cfg.extent_alias}",
             "source": ", ".join(f.name for f in (ref_files[0], ref_files[-1])) + f" ({len(ref_files)} files)",
-            "statistic": f"MONTHLY-{stat}-NORMAL-{what}",
+            "statistic": f"{freq}-{stat}-NORMAL-{what}",
             "reference_period": f"{y0}-{y1}",
             "product": product, **common_attrs(out, gattrs),
-            "history": f"era5_anomaly.py from {len(ref_files)} monthly files",
+            "history": f"era5_anomaly.py from {len(ref_files)} {adj} files",
         }
-        path = normal_path(cfg, product, stat, what)
+        path = normal_path(cfg, product, stat, what, freq)
         written[what] = (path, write_verified(out, vname, path, cfg.compression,
                                               int(cfg.decimals.get("SWVL" if product.startswith("SWVL") else product, 2)),
                                               "climatology_bnds"))
@@ -337,7 +355,8 @@ ANOM_TEXT = {
 }
 
 
-def build_anomalies(cfg, product, stat, kinds, year, src, mean, std):
+def build_anomalies(cfg, product, stat, kinds, year, src, mean, std, freq="MONTHLY"):
+    adj, period, tstart, _ = FREQ_WORDS[freq]
     y0, y1 = cfg.reference
     with xr.open_dataset(src) as ds:
         vname0 = [n for n in ds.data_vars if n != "time_bnds"][0]
@@ -348,7 +367,8 @@ def build_anomalies(cfg, product, stat, kinds, year, src, mean, std):
     mu = mean.sel(month=months).drop_vars("month")
     sd = std.sel(month=months).drop_vars("month")
     dec_prod = int(cfg.decimals.get("SWVL" if product.startswith("SWVL") else product, 2))
-    min_normal = cfg.min_normal.get(product, 0.0)
+    # min_normal is set per month; annual totals are ~12 months of it
+    min_normal = cfg.min_normal.get(product, 0.0) * (12 if freq == "ANNUAL" else 1)
     min_std = cfg.min_std.get(product, 10.0 ** -dec_prod)
     out_files = []
     for kind in kinds:
@@ -372,7 +392,7 @@ def build_anomalies(cfg, product, stat, kinds, year, src, mean, std):
             "long_name": f"{word} of the {vattrs.get('long_name', stat)} (reference {y0}-{y1})",
             "units": units or vattrs.get("units", ""),
             "description": (
-                f"{word.capitalize()} = {formula}, with the normal of the same calendar month "
+                f"{word.capitalize()} = {formula}, with {'the normal of the same calendar month' if freq == 'MONTHLY' else 'the annual normal'} "
                 f"over {y0}-{y1} (files *-NORMAL-MEAN / *-NORMAL-STD).{mask_note} Describes each "
                 f"cell: for an area series, average the monthly values first and compute the "
                 f"anomaly of that series (the area mean of R or Z maps is not the R or Z of the "
@@ -380,19 +400,19 @@ def build_anomalies(cfg, product, stat, kinds, year, src, mean, std):
         }
         out = xr.Dataset({vname: val})
         out["time_bnds"] = tb
-        out["time"].attrs = {"long_name": "time (UTC month start)", "bounds": "time_bnds"}
+        out["time"].attrs = {"long_name": f"time (UTC {tstart})", "bounds": "time_bnds"}
         out.attrs = {
-            "title": f"ERA5 {val.attrs['long_name']}, monthly, {cfg.extent_alias}",
-            "source": f"{src.name}; normals {normal_path(cfg, product, stat, 'MEAN').name}"
-                      + (f", {normal_path(cfg, product, stat, 'STD').name}" if kind == "Z" else ""),
-            "statistic": f"MONTHLY-{stat}-ANOMALY-{kind}",
+            "title": f"ERA5 {val.attrs['long_name']}, {adj}, {cfg.extent_alias}",
+            "source": f"{src.name}; normals {normal_path(cfg, product, stat, 'MEAN', freq).name}"
+                      + (f", {normal_path(cfg, product, stat, 'STD', freq).name}" if kind == "Z" else ""),
+            "statistic": f"{freq}-{stat}-ANOMALY-{kind}",
             "reference_period": f"{y0}-{y1}",
             "time_convention": gattrs.get("time_convention", ""),
             "product": product, "year": year, **common_attrs(out, gattrs),
             "history": f"era5_anomaly.py from {src.name}",
         }
         dec = KIND_DECIMALS.get(kind, dec_prod)
-        dst = anomaly_path(cfg, product, stat, kind, year)
+        dst = anomaly_path(cfg, product, stat, kind, year, freq)
         packed = write_verified(out, vname, dst, cfg.compression, dec, "time_bnds")
         out_files.append((dst, packed))
     return out_files
@@ -423,22 +443,22 @@ def main() -> int:
         for product, stats in cfg.products.items():
             if only and product not in only:
                 continue
-            for stat, kinds in stats.items():
-                years = monthly_years(cfg, product, stat)
+            for freq, stat, kinds in [(f, s, k) for f in cfg.frequencies for s, k in stats.items()]:
+                years = monthly_years(cfg, product, stat, freq)
                 ref_years = list(range(y0, y1 + 1))
                 missing = [y for y in ref_years if y not in years]
                 if missing:
-                    log.error("%s %s: reference years without a monthly file: %s", product, stat, missing)
+                    log.error("%s %s %s: reference years without a file: %s", product, freq, stat, missing)
                     failed += 1
                     continue
-                ref_files = [monthly_path(cfg, product, stat, y) for y in ref_years]
-                npaths = [normal_path(cfg, product, stat, w) for w in ("MEAN", "STD")]
+                ref_files = [monthly_path(cfg, product, stat, y, freq) for y in ref_years]
+                npaths = [normal_path(cfg, product, stat, w, freq) for w in ("MEAN", "STD")]
                 todo_years = [y for y in years
-                              if any(stale(anomaly_path(cfg, product, stat, k, y),
-                                           [monthly_path(cfg, product, stat, y), *npaths], cfg.overwrite)
+                              if any(stale(anomaly_path(cfg, product, stat, k, y, freq),
+                                           [monthly_path(cfg, product, stat, y, freq), *npaths], cfg.overwrite)
                                      for k in kinds)]
                 rebuild_normals = any(stale(p, ref_files, cfg.overwrite) for p in npaths)
-                log.info("%s %s: normals %s; anomalies %s for %d of %d year(s)", product, stat,
+                log.info("%s %s %s: normals %s; anomalies %s for %d of %d year(s)", product, freq, stat,
                          "to build" if rebuild_normals else "up to date",
                          "/".join(kinds) or "none",
                          len(years) if rebuild_normals else len(todo_years), len(years))
@@ -447,7 +467,7 @@ def main() -> int:
                 t = time.perf_counter()
                 try:
                     if rebuild_normals:
-                        mean, std, info = build_normals(cfg, product, stat, ref_files)
+                        mean, std, info = build_normals(cfg, product, stat, ref_files, freq)
                         for what, (p, packed) in info.items():
                             log.info("  %s (%s)", p.name, packed)
                         written += 2
@@ -469,13 +489,13 @@ def main() -> int:
                         break
                     try:
                         outs = build_anomalies(cfg, product, stat, kinds, y,
-                                               monthly_path(cfg, product, stat, y), mean, std)
+                                               monthly_path(cfg, product, stat, y, freq), mean, std, freq)
                         written += len(outs)
                         log.debug("  %d: %s", y, ", ".join(f"{p.name} ({pk})" for p, pk in outs))
                     except Exception:
                         failed += 1
                         log.exception("  %s %s %d: anomalies failed", product, stat, y)
-                log.info("  %s %s done in %.1f s", product, stat, time.perf_counter() - t)
+                log.info("  %s %s %s done in %.1f s", product, freq, stat, time.perf_counter() - t)
     except KeyboardInterrupt:
         log.error("interrupted")
         return 130

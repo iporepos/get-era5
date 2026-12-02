@@ -118,7 +118,7 @@ Exit codes: `0` ok; `1` some product-years failed (re-run to retry); `2` setting
 | `decimals` | see template | Decimals kept per product (`SWVL` covers all layers). `int16` lowers it when the value range does not fit, and logs a warning. |
 | `products` | required | `{"PPT": ["sum", "max"], ...}`, see the table above. |
 
-## Monthly statistics (`era5_monthly.py`)
+## Monthly and annual statistics (`era5_monthly.py`)
 
 Local script (no Earth Engine) that reads the daily archive and writes, next to `DAILY/`:
 
@@ -152,6 +152,10 @@ product-statistic-year, 12 time steps.
 - **Packing:** same rule as the daily files (`int16` with a per-file offset; coarser steps,
   logged, when monthly totals do not fit).
 - A file is rebuilt when it is missing, older than its daily file, or with `overwrite`.
+- **Annual scale:** with `"frequencies": ["MONTHLY", "ANNUAL"]` the same statistics are
+  computed over each calendar year (from the daily values: exact annual extremes and circular
+  means), one file per year in `{VAR}/ANNUAL/`, named `ANNUAL-<M>-D<D>`, stamped at the year
+  start with `time_bnds`.
 
 ```bash
 cp era5_monthly.example.json era5_monthly.local.json   # set archive_root, extent_alias
@@ -184,12 +188,60 @@ Local script that reads the monthly files and writes, next to `MONTHLY/`:
   first and take the anomaly of that series. The area mean of an `A` map is the same; of
   `R` or `Z` maps it is not (R: cells weighted equally instead of by their normal;
   Z: each cell scaled by its own spread, larger than the spread of the area mean).
-- Not yet: SPI/SRI for rain and runoff (gamma fit instead of Z), circular normals of `WDA`.
+- **Annual scale:** with `"frequencies": ["MONTHLY", "ANNUAL"]`, also `{VAR}/ANNUAL_NORMALS/`
+  (one map) and `{VAR}/ANNUAL_ANOMALY-{A|R|Z}/`; annual `R` uses 12 x `min_normal`.
+- SPI/SRI: `era5_spi.py` (below). Not yet: circular normals of `WDA`.
 - Speed: AET `SUM-DSUM`, SA, normals + A/R/Z for 81 years: 19 s, ~200 MB.
 
 ```bash
 python era5_anomaly.py --config era5_anomaly.local.json --dry-run
 python era5_anomaly.py --config era5_anomaly.local.json --only AET
+```
+
+## SPI and SRI (`era5_spi.py`)
+
+Standardized Precipitation Index (`PPT`) and Standardized Runoff Index (`Q`) from the
+monthly totals (`SUM-DSUM`), windows of 1, 3, 6 and 12 months:
+
+```
+{VAR}/MONTHLY_{SPI|SRI}-{NN}M/COPERNICUS_ERA5_{VAR}_MONTHLY-SUM-DSUM-{SPI|SRI}-{NN}M_{EXTENT}_{YEAR}.nc
+{VAR}/MONTHLY_{SPI|SRI}-PARAMS/..._{SPI|SRI}-{NN}M-{SHAPE|SCALE|PZERO}_{EXTENT}_{Y0}U{Y1}.nc
+```
+
+- **Method** (McKee et al. 1993; WMO 2012), per cell, calendar month and window, reference
+  1991-2020: probability of zero `q`; gamma fit of the non-zero totals (maximum likelihood,
+  Thom's approximation); `H = q + (1-q) G(x)`, index = inverse normal of `H`, capped at
+  +-3.09. Missing with fewer than 10 non-zero reference totals.
+- **Time stamp:** the month the window ENDS in (as every SPI product, e.g. CHIRPS);
+  `time_bnds` give the whole window, forward: SPI-3 at 2024-05-01 covers
+  [2024-03-01, 2024-06-01). The first `N-1` months of the series are missing.
+- **Parameters** are stored (CF climatology), so the series can be reproduced or extended.
+- **Area series:** accumulate and fit the area-mean totals; the area mean of index maps is
+  not an index.
+- Checks (SA rain): equal to an independent implementation with exact gamma MLE within
+  0.005; over 1991-2020 mean ~0 and std ~1; temporal r with CHIRPS SPI-3 (2001-2020)
+  median 0.65 per cell (0.73 at 20-35 S, 0.62 in the tropics). CHIRPS SPI uses 1996-2025.
+- Speed: SA rain, 4 windows x 81 years: 62 s, 3.9 GB memory.
+
+## Zenodo records (`zenodo_assemble.py`)
+
+Assembles one record per extent from the archive, configured by a TOML file
+(`zenodo_assemble.example.toml`: packing settings, variable names and all description texts):
+
+- **Packages** of at most `max_zip_mb` (60): one zip per variable and folder; a larger folder
+  per statistic; a larger statistic in balanced year ranges. `merge_scales = ["ANNUAL"]` puts a
+  variable's whole annual set in one `{EXT}_{VAR}_ANNUAL_ALL.zip` when it fits, to stay under
+  Zenodo's 100 files per record. Zips are stored (the NetCDFs are already compressed) and keep
+  the archive layout `{VAR}/{FOLDER}/`.
+- **Checks:** size cap, CRC of every member, SHA-256 of every member equal to its source.
+- **Output folder:** the packages, `source_code.zip` (scripts, example settings, README),
+  `files_manifest.csv` (every NetCDF with its package and SHA-256), `checksums_sha256.txt`,
+  and `description.html` (pasted into the record's description).
+- Unchanged packages are not rebuilt; dry run unless `--apply`.
+
+```bash
+python zenodo_assemble.py --config zenodo_assemble.local.sa.toml           # plan
+python zenodo_assemble.py --config zenodo_assemble.local.sa.toml --apply   # build
 ```
 
 ## Logging

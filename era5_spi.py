@@ -272,7 +272,7 @@ def run_product(cfg: Config, product: str, stat: str, dry: bool) -> int:
             das.append(ds[v].astype("float64").load())
             vattrs, gattrs = dict(ds[v].attrs), dict(ds.attrs)
     x = xr.concat(das, "time")
-    if (x < -1e-6).any():
+    if (x < -0.01).any():                                   # more than int16 rounding (mm)
         log.warning("  negative monthly totals found (min %.3f); set to 0", float(x.min()))
     x = x.clip(min=0)
     times = pd.DatetimeIndex(x.time.values)
