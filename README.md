@@ -164,6 +164,34 @@ Settings: `archive_root` (folder with `{VAR}/DAILY/` of one extent), `extent_ali
 `products` (`{"TAS": ["MEAN-DMEAN", ...]}`). Logs go to `<archive_root>/logs/`.
 Speed: TAS `MEAN-DMEAN` for SA (81 years) took 33 s.
 
+## Normals and anomalies (`era5_anomaly.py`)
+
+Local script that reads the monthly files and writes, next to `MONTHLY/`:
+
+```
+{VAR}/MONTHLY_NORMALS/COPERNICUS_ERA5_{VAR}_MONTHLY-{STAT}-NORMAL-{MEAN|STD}_{EXTENT}_{Y0}U{Y1}.nc
+{VAR}/MONTHLY_ANOMALY-{A|R|Z}/COPERNICUS_ERA5_{VAR}_MONTHLY-{STAT}-ANOMALY-{A|R|Z}_{EXTENT}_{YEAR}.nc
+```
+
+- **Reference period:** 1991-2020 (WMO standard normal; `reference` in the settings). It
+  is in the normals' file names and in every file's metadata.
+- **Normals:** per calendar month and cell, mean and sample standard deviation (n-1) of
+  the 30 monthly values; 12 time steps with CF `climatology_bnds`.
+- **Anomalies** (every year in the archive): `A` = x - mean (units of the variable);
+  `R` = 100 (x - mean) / mean (%), missing where |mean| < `min_normal`; `Z` =
+  (x - mean) / std, missing where std < `min_std`. `R` is refused for `TAS` (no true zero).
+- **Area series:** anomaly maps describe cells. For an area, average the monthly *values*
+  first and take the anomaly of that series. The area mean of an `A` map is the same; of
+  `R` or `Z` maps it is not (R: cells weighted equally instead of by their normal;
+  Z: each cell scaled by its own spread, larger than the spread of the area mean).
+- Not yet: SPI/SRI for rain and runoff (gamma fit instead of Z), circular normals of `WDA`.
+- Speed: AET `SUM-DSUM`, SA, normals + A/R/Z for 81 years: 19 s, ~200 MB.
+
+```bash
+python era5_anomaly.py --config era5_anomaly.local.json --dry-run
+python era5_anomaly.py --config era5_anomaly.local.json --only AET
+```
+
 ## Logging
 
 The console shows progress (`[k/N] year product`), download and write times, file sizes
